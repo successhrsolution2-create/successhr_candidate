@@ -1,7 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import ApplicationDocuments from '../components/ApplicationDocuments'
+import { checkSelection } from '../utils/applicationFiles'
+import { draftId, resumeDraft } from '../utils/applicationDraft'
+import DocumentViewer from '../components/DocumentViewer'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { useDispatch, useSelector } from 'react-redux'
-import { logoutCandidate as logoutCandidateRedux } from '../store/candidateAuthSlice'
+import { candidateUpdated, logoutCandidate as logoutCandidateRedux } from '../store/candidateAuthSlice'
 import toast from 'react-hot-toast'
 import {
   AlertTriangle,
@@ -12,48 +16,16 @@ import {
   FileImage,
   GraduationCap,
   Handshake,
-  KeyRound,
   Loader2,
-  LogIn,
   LogOut,
   Plus,
   Trash2,
-  UploadCloud,
-  UserRound,
-  X
+  UserRound
 } from 'lucide-react'
 import api from '../api/axios'
 import {
-  allowedDocumentImageTypes,
-  computerCourseDocumentTypes,
-  educationCertificateDocumentTypes,
-  educationCertificateLabel,
-  MAX_DOCUMENT_IMAGE_SIZE,
-  standaloneCandidateDocumentTypes
-} from '../constants/candidateDocuments'
-
-const hiddenApplyDocumentKeys = new Set(['candidatePhoto', 'selectedVideo'])
-const visibleApplyStandaloneDocumentTypes = standaloneCandidateDocumentTypes.filter(
-  (documentType) => !hiddenApplyDocumentKeys.has(documentType.key)
-)
-const resumeCandidateDocumentType = visibleApplyStandaloneDocumentTypes.find((documentType) => documentType.key === 'updatedResume')
-const otherCandidateDocumentTypes = visibleApplyStandaloneDocumentTypes.filter((documentType) => documentType.key !== 'updatedResume')
-
-function createEmptySibling() {
-  return {
-    siblingName: '',
-    siblingEducation: '',
-    siblingMobileNumber: '',
-    siblingDateOfBirth: '',
-    siblingAge: '',
-    siblingGender: '',
-    siblingCareerProfile: '',
-    siblingStudyStandard: '',
-    siblingStudyStandardOther: '',
-    siblingCareerProfileOther: ''
-  }
-}
-
+  createEmptySibling, firstSiblingFields, normalizeSiblingRows, restoreSiblingFields, sanitizedSiblingRows
+} from '../utils/siblingRows'
 function createEmptyCollegeReference() {
   return {
     instituteName: '',
@@ -377,20 +349,6 @@ const referenceRelationOptions = ['', 'Brother', 'Sister', 'Father', 'Mother', '
 const requiredFields = ['candidateName', 'mobileNumber']
 const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const panRegex = /^[A-Z]{5}[0-9]{4}[A-Z]$/
-const MAX_DOCUMENT_FILES_PER_TYPE = 10
-
-const formatFileSize = (bytes = 0) => {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB'
-  const mb = bytes / (1024 * 1024)
-  if (mb >= 1) return `${mb.toFixed(mb >= 10 ? 0 : 1)} MB`
-  return `${Math.ceil(bytes / 1024)} KB`
-}
-
-const readableFileTypes = (documentType) =>
-  documentType.typeMessage
-    ? documentType.typeMessage.replace(/^must be /i, '')
-    : 'a JPG, PNG, or PDF file'
-
 const countSelectedDocuments = (documents) =>
   Object.values(documents || {}).reduce((count, files) => count + (files?.length || 0), 0)
 
@@ -561,40 +519,6 @@ const calculateAgeFromDate = (value) => {
   return age >= 0 ? String(age) : ''
 }
 
-const siblingHasValue = (sibling = {}) =>
-  Object.values(sibling).some((value) => String(value ?? '').trim())
-
-const normalizeSiblingRows = (siblings) => {
-  const rows = Array.isArray(siblings) && siblings.length ? siblings : [createEmptySibling()]
-  return rows.map((sibling) => ({ ...createEmptySibling(), ...(sibling || {}) }))
-}
-
-const sanitizedSiblingRows = (siblings) =>
-  normalizeSiblingRows(siblings)
-    .map((sibling) => ({
-      ...sibling,
-      siblingStudyStandard: sibling.siblingCareerProfile === 'Studying' ? sibling.siblingStudyStandard : '',
-      siblingStudyStandardOther: sibling.siblingCareerProfile === 'Studying' && sibling.siblingStudyStandard === 'Other' ? sibling.siblingStudyStandardOther : '',
-      siblingCareerProfileOther: sibling.siblingCareerProfile === 'Other' ? sibling.siblingCareerProfileOther : ''
-    }))
-    .filter(siblingHasValue)
-
-const firstSiblingFields = (siblings) => {
-  const firstSibling = sanitizedSiblingRows(siblings)[0] || createEmptySibling()
-  return {
-    siblingName: firstSibling.siblingName,
-    siblingEducation: firstSibling.siblingEducation,
-    siblingMobileNumber: firstSibling.siblingMobileNumber,
-    siblingDateOfBirth: firstSibling.siblingDateOfBirth,
-    siblingAge: firstSibling.siblingAge,
-    siblingGender: firstSibling.siblingGender,
-    siblingCareerProfile: firstSibling.siblingCareerProfile,
-    siblingStudyStandard: firstSibling.siblingStudyStandard,
-    siblingStudyStandardOther: firstSibling.siblingStudyStandardOther,
-    siblingCareerProfileOther: firstSibling.siblingCareerProfileOther
-  }
-}
-
 const collegeReferenceHasValue = (reference = {}) =>
   Object.values(reference).some((value) => String(value ?? '').trim())
 
@@ -688,25 +612,17 @@ const formatReferenceSuccessDetails = (sources, form) => {
 
 const getSubmitErrorMessage = (error) => {
   const serverMessage = error.response?.data?.message
+  if (error.response?.status === 413) return 'These files are too large together. Choose fewer files and try again.'
+  if (error.response?.status === 401) return 'Your session expired. Please sign in again.'
   if (error.response?.status === 409) {
     return serverMessage || 'A candidate with this mobile number, email, or Aadhaar already exists.'
   }
-  return serverMessage || 'Could not submit your application'
-}
-
-const getSubmissionStorageKey = () => {
-  if (typeof window === 'undefined') return 'success-public-apply:submission'
-  return `success-public-apply:${window.location.pathname || 'submission'}`
+  return serverMessage || 'Could not submit your application. Check your connection and try again.'
 }
 
 const APPLY_DRAFT_DB_NAME = 'success-public-apply-drafts'
 const APPLY_DRAFT_DB_VERSION = 1
 const APPLY_DRAFT_STORE = 'drafts'
-
-const getApplyDraftStorageKey = () => {
-  if (typeof window === 'undefined') return 'success-public-apply:draft'
-  return `success-public-apply:draft:${window.location.pathname || 'submission'}`
-}
 
 const openApplyDraftDb = () =>
   new Promise((resolve, reject) => {
@@ -734,10 +650,11 @@ const runDraftTransaction = async (mode, action) => {
     const transaction = db.transaction(APPLY_DRAFT_STORE, mode)
     const store = transaction.objectStore(APPLY_DRAFT_STORE)
     const request = action(store)
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error)
-    transaction.oncomplete = () => db.close()
-    transaction.onerror = () => {
+    transaction.oncomplete = () => {
+      db.close()
+      resolve(request.result)
+    }
+    transaction.onabort = () => {
       db.close()
       reject(transaction.error)
     }
@@ -778,85 +695,17 @@ const restoreDraftDocuments = (documents) =>
     return result
   }, {})
 
-const readStoredApplyDraft = () =>
-  runDraftTransaction('readonly', (store) => store.get(getApplyDraftStorageKey())).catch(() => null)
-
-const saveStoredApplyDraft = (draft) =>
-  runDraftTransaction('readwrite', (store) =>
-    store.put({
-      ...draft,
-      id: getApplyDraftStorageKey(),
-      savedAt: new Date().toISOString()
-    })
-  ).catch(() => null)
-
-const clearStoredApplyDraft = () =>
-  runDraftTransaction('readwrite', (store) => store.delete(getApplyDraftStorageKey())).catch(() => null)
-
-const readStoredSubmission = () => {
-  if (typeof window === 'undefined') return null
-  try {
-    const stored = window.sessionStorage.getItem(getSubmissionStorageKey())
-    return stored ? JSON.parse(stored) : null
-  } catch (_error) {
-    return null
-  }
-}
-
-const saveStoredSubmission = (submission) => {
-  if (typeof window === 'undefined') return
-  try {
-    window.sessionStorage.setItem(getSubmissionStorageKey(), JSON.stringify(submission))
-  } catch (_error) {
-    // Ignore storage failures; the success screen still works for this render.
-  }
-}
-
-const clearStoredSubmission = () => {
-  if (typeof window === 'undefined') return
-  try {
-    window.sessionStorage.removeItem(getSubmissionStorageKey())
-  } catch (_error) {
-    // Ignore storage failures.
-  }
-}
-
-const CANDIDATE_SESSION_STORAGE_KEY = 'success-public-apply:candidate-session'
-
-const readStoredCandidateSession = () => {
-  if (typeof window === 'undefined') return null
-  try {
-    const stored = window.localStorage.getItem(CANDIDATE_SESSION_STORAGE_KEY)
-    return stored ? JSON.parse(stored) : null
-  } catch (_error) {
-    return null
-  }
-}
-
-const saveStoredCandidateSession = (session) => {
-  if (typeof window === 'undefined') return
-  try {
-    window.localStorage.setItem(CANDIDATE_SESSION_STORAGE_KEY, JSON.stringify(session))
-  } catch (_error) {
-    // Ignore storage failures; candidates can still log in manually.
-  }
-}
-
-const clearStoredCandidateSession = () => {
-  if (typeof window === 'undefined') return
-  try {
-    window.localStorage.removeItem(CANDIDATE_SESSION_STORAGE_KEY)
-  } catch (_error) {
-    // Ignore storage failures.
-  }
-}
+const readStoredApplyDraft = id =>
+  runDraftTransaction('readonly', store => store.get(id)).catch(() => null)
+const saveStoredApplyDraft = draft =>
+  runDraftTransaction('readwrite', store => store.put(draft))
+const clearStoredApplyDraft = id =>
+  runDraftTransaction('readwrite', store => store.delete(id)).catch(() => null)
 
 const mapAdminDataToCandidateForm = (c, prev) => {
   if (!c) return prev
   
-  // CMS data ALWAYS takes priority over any stale cached values.
-  // Use ?? (nullish coalescing) so empty strings from CMS clear old values,
-  // but only fall back to prev if CMS field is null/undefined.
+  // Merge fresh CMS values with the detailed controls saved by this candidate.
   const f = { ...prev }
   f.candidateName = c.fullName ?? prev.candidateName
   f.mobileNumber = c.mobileNumber ?? prev.mobileNumber
@@ -883,7 +732,6 @@ const mapAdminDataToCandidateForm = (c, prev) => {
   f.lookingForField = c.lookingForField ?? prev.lookingForField
   f.keyResponsibilities = c.keyResponsibilities ?? prev.keyResponsibilities
   f.careerSummary = c.careerSummary ?? prev.careerSummary
-  f.jobWorkingStatus = c.currentDesignation ?? prev.jobWorkingStatus
   f.currentSalary = c.currentSalary ?? prev.currentSalary
   f.expectedSalary = c.expectedSalary ?? prev.expectedSalary
   f.noticePeriod = c.noticePeriod ?? prev.noticePeriod
@@ -922,9 +770,7 @@ const mapAdminDataToCandidateForm = (c, prev) => {
     f.motherOrWifeName = c.familyDetails.motherOrWifeName ?? prev.motherOrWifeName
     f.motherOccupation = c.familyDetails.motherOccupation ?? prev.motherOccupation
     f.motherMobileNumber = c.familyDetails.motherMobileNumber ?? prev.motherMobileNumber
-    if (c.familyDetails.siblings && c.familyDetails.siblings.length > 0) {
-      f.siblings = c.familyDetails.siblings
-    }
+    Object.assign(f, restoreSiblingFields(c.familyDetails))
   }
 
   // Map top-level CMS fields that have form equivalents
@@ -932,6 +778,16 @@ const mapAdminDataToCandidateForm = (c, prev) => {
   if (c.feedback !== undefined) f.feedback = c.feedback ?? prev.feedback
   if (c.suggestion !== undefined) f.suggestion = c.suggestion ?? prev.suggestion
 
+  // Preserve raw controls whose CMS representation is a combined display string.
+  const saved = c.publicApplyState?.form || {}
+  for (const key of ['educationSector', 'computerCourse', 'educationSpecialization', 'otherAchievements',
+    'careerSummary', 'keyResponsibilities', 'keySkillItems', 'noticePeriod', 'availabilityForInterview',
+    'currentSalary', 'expectedSalary', 'reasonForJobChange', 'interestedDepartment', 'preferredIndustry']) {
+    if (saved[key] != null) f[key] = saved[key]
+  }
+  for (const [key, fallback] of Object.entries(initialForm)) {
+    if (typeof fallback === 'string') f[key] = String(f[key] ?? '')
+  }
   return f
 }
 
@@ -939,7 +795,11 @@ const mapAdminDataToCandidateForm = (c, prev) => {
 export default function ApplyPage() {
   const { code } = useParams()
   const dispatch = useDispatch()
-  const reduxCandidate = useSelector((state) => state.candidateAuth.candidate)
+  const { candidate, candidateToken, sessionId } = useSelector(state => state.candidateAuth)
+  const [initialCandidate] = useState(candidate)
+  const storageKey = draftId(initialCandidate.id)
+  const draftWarning = useRef(false)
+  const stepPanel = useRef(null)
   const submitRequestedRef = useRef(false)
   const [advisorCode, setAdvisorCode] = useState(String(code || '').toLowerCase())
   const [currentStep, setCurrentStep] = useState(0)
@@ -952,19 +812,13 @@ export default function ApplyPage() {
   const [sameAsCurrentAddress, setSameAsCurrentAddress] = useState(false)
   const [documents, setDocuments] = useState({})
   const [documentIssues, setDocumentIssues] = useState({})
-  const [candidateSession, setCandidateSession] = useState(() => readStoredCandidateSession())
-  const [candidatePassword, setCandidatePassword] = useState('')
-  const [candidatePasswordConfirm, setCandidatePasswordConfirm] = useState('')
-  const [candidateLogin, setCandidateLogin] = useState({ candidateCode: '', password: '' })
-  const [candidateLoginOpen, setCandidateLoginOpen] = useState(false)
-  const [candidateLoginLoading, setCandidateLoginLoading] = useState(false)
-  const [candidateEntryMode, setCandidateEntryMode] = useState(() => (readStoredCandidateSession()?.candidateToken ? 'update' : ''))
-  const [candidateExistingDocuments, setCandidateExistingDocuments] = useState([])
+  const candidateExistingDocuments = candidate.documents || []
+  const [uploadProgress, setUploadProgress] = useState(null)
   const [previewDoc, setPreviewDoc] = useState(null)
   const [submitting, setSubmitting] = useState(false)
   const [showSubmitConfirm, setShowSubmitConfirm] = useState(false)
   const [submitError, setSubmitError] = useState('')
-  const [done, setDone] = useState(() => readStoredSubmission())
+  const [done, setDone] = useState(null)
   const [draftLoaded, setDraftLoaded] = useState(false)
 
   const currentStepConfig = formSteps[currentStep]
@@ -986,34 +840,8 @@ export default function ApplyPage() {
     [documentIssues]
   )
 
-  const applySavedPublicState = (state = {}, candidateData = null, isLocalDraft = false) => {
-    // If we are restoring from a newer local draft, it has the exact form state the user was working on.
-    if (isLocalDraft && state.form) {
-      setForm({ ...initialForm, ...state.form })
-    } else {
-      // When candidateData (CMS data) is present (logged-in candidate),
-      // ALWAYS build the form entirely from the fresh CMS database fields.
-      // Only use publicApplyState for navigation state (currentStep, address parts, etc.)
-      const baseForm = candidateData
-        ? { ...initialForm }  // Start clean - CMS data is the source of truth
-        : (state.form ? { ...initialForm, ...state.form } : { ...initialForm }) // Non-logged-in: use draft
-      setForm(mapAdminDataToCandidateForm(candidateData, baseForm))
-    }
-
-    setCurrentAddressParts(state.currentAddressParts ? { ...createEmptyAddressParts(), ...state.currentAddressParts } : createEmptyAddressParts())
-    setPermanentAddressParts(state.permanentAddressParts ? { ...createEmptyAddressParts(), ...state.permanentAddressParts } : createEmptyAddressParts())
-    setInstituteAddressParts(state.instituteAddressParts ? { ...createEmptyAddressParts(), ...state.instituteAddressParts } : createEmptyAddressParts())
-    setCollegeAddressParts(state.collegeAddressParts ? { ...createEmptyAddressParts(), ...state.collegeAddressParts } : createEmptyAddressParts())
-    setReferenceSuccessSources(Array.isArray(state.referenceSuccessSources) ? state.referenceSuccessSources : [])
-    setSameAsCurrentAddress(typeof state.sameAsCurrentAddress === 'boolean' ? state.sameAsCurrentAddress : false)
-    setCurrentStep(Math.min(Math.max(Number(state.currentStep) || 0, 0), formSteps.length - 1))
-    setDocuments({})
-    setDocumentIssues({})
-  }
-
   const currentPublicApplyState = () => ({
-    currentStep,
-    form,
+    form: { ...form, ...restoreSiblingFields(form) },
     currentAddressParts,
     permanentAddressParts,
     instituteAddressParts,
@@ -1024,132 +852,58 @@ export default function ApplyPage() {
 
   useEffect(() => {
     let active = true
-
-    const storedSession = readStoredCandidateSession()
-    const token = storedSession?.candidateToken
-
-    if (token) {
-      // Logged-in candidate: load from server, and check if there's a newer local IndexedDB draft.
-      Promise.all([
-        api.get('/public/candidate/me', { headers: { Authorization: `Bearer ${token}` } }),
-        readStoredApplyDraft()
-      ])
-        .then(([{ data }, localDraft]) => {
-          if (!active) return
-          const nextSession = { ...storedSession, candidate: data.candidate }
-          saveStoredCandidateSession(nextSession)
-          setCandidateSession(nextSession)
-          setCandidateEntryMode('update')
-          setCandidateExistingDocuments(data.candidate?.documents || [])
-
-          let isLocalDraftNewer = false
-          if (localDraft?.form) {
-            const draftTime = localDraft.savedAt ? new Date(localDraft.savedAt).getTime() : 0
-            const cmsTime = data.candidate?.updatedAt ? new Date(data.candidate.updatedAt).getTime() : 0
-            // If the local draft was saved AFTER the last CMS update, keep the unsubmitted draft changes
-            if (draftTime > cmsTime) {
-              isLocalDraftNewer = true
-            }
-          }
-
-          if (isLocalDraftNewer) {
-            applySavedPublicState(localDraft, data.candidate, true)
-            if (localDraft.documents) {
-              setDocuments(restoreDraftDocuments(localDraft.documents))
-            }
-          } else {
-            // Otherwise, discard stale draft and use CMS data
-            clearStoredApplyDraft()
-            const publicState = data.candidate?.publicApplyState || {}
-            applySavedPublicState(publicState, data.candidate, false)
-          }
-
-          clearStoredSubmission()
-          setDone(null)
-          setDraftLoaded(true)
-        })
-        .catch(() => {
-          clearStoredCandidateSession()
-          clearStoredApplyDraft()
-          if (active) {
-            setCandidateSession(null)
-            setCandidateEntryMode('')
-            setDraftLoaded(true)
-          }
-        })
-
-      // Do NOT load local draft for logged-in candidates
-      return () => {
-        active = false
-      }
-    }
-
-    if (done) {
+    readStoredApplyDraft(storageKey).then(record => {
+      if (!active) return
+      const draft = resumeDraft(record, initialCandidate, sessionId, formSteps.length)
+      const state = draft || initialCandidate.publicApplyState || {}
+      const savedForm = { ...initialForm, ...state.form, ...restoreSiblingFields(state.form || {}) }
+      savedForm.collegeReferences = normalizeCollegeReferenceRows(savedForm.collegeReferences)
+      setForm(draft ? savedForm : mapAdminDataToCandidateForm(initialCandidate, savedForm))
+      const personal = initialCandidate.applicationDetails?.personal || {}
+      const parts = (value, fallback, address) => ({
+        ...createEmptyAddressParts(),
+        ...(value || fallback || { addressLine: address || '' })
+      })
+      setCurrentAddressParts(parts(state.currentAddressParts, personal.currentAddress, initialCandidate.currentAddress))
+      setPermanentAddressParts(parts(state.permanentAddressParts, personal.permanentAddress, initialCandidate.permanentAddress))
+      setInstituteAddressParts(parts(state.instituteAddressParts))
+      setCollegeAddressParts(parts(state.collegeAddressParts))
+      setReferenceSuccessSources(Array.isArray(state.referenceSuccessSources) ? state.referenceSuccessSources : [])
+      setSameAsCurrentAddress(Boolean(state.sameAsCurrentAddress ?? personal.sameAsCurrentAddress))
+      setCurrentStep(draft?.currentStep ?? 0)
+      if (draft?.advisorCode != null) setAdvisorCode(draft.advisorCode)
+      if (draft?.documents) setDocuments(restoreDraftDocuments(draft.documents))
       setDraftLoaded(true)
-      return () => {
-        active = false
-      }
-    }
-
-    readStoredApplyDraft()
-      .then((draft) => {
-        if (!active) return
-        if (draft?.form) setForm({ ...initialForm, ...draft.form })
-        if (draft?.currentStep !== undefined) setCurrentStep(Math.min(Math.max(Number(draft.currentStep) || 0, 0), formSteps.length - 1))
-        if (draft?.advisorCode !== undefined) setAdvisorCode(String(draft.advisorCode || ''))
-        if (draft?.currentAddressParts) setCurrentAddressParts({ ...createEmptyAddressParts(), ...draft.currentAddressParts })
-        if (draft?.permanentAddressParts) setPermanentAddressParts({ ...createEmptyAddressParts(), ...draft.permanentAddressParts })
-        if (draft?.instituteAddressParts) setInstituteAddressParts({ ...createEmptyAddressParts(), ...draft.instituteAddressParts })
-        if (draft?.collegeAddressParts) setCollegeAddressParts({ ...createEmptyAddressParts(), ...draft.collegeAddressParts })
-        if (Array.isArray(draft?.referenceSuccessSources)) setReferenceSuccessSources(draft.referenceSuccessSources)
-        if (typeof draft?.sameAsCurrentAddress === 'boolean') setSameAsCurrentAddress(draft.sameAsCurrentAddress)
-        if (draft?.documents) setDocuments(restoreDraftDocuments(draft.documents))
-      })
-      .finally(() => {
-        if (active) setDraftLoaded(true)
-      })
-
-    return () => {
-      active = false
-    }
-  }, [])
+    })
+    return () => { active = false }
+  }, [initialCandidate, sessionId, storageKey])
 
   useEffect(() => {
-    // Auto-save to local draft for BOTH logged-in and new users, so a page refresh doesn't lose unsubmitted changes.
-    // For logged-in users, the mount effect will compare this draft's savedAt timestamp with the CMS updatedAt timestamp.
-    if (!draftLoaded || done) return undefined
-
+    if (!draftLoaded || done || submitting) return
     const timeoutId = window.setTimeout(() => {
       saveStoredApplyDraft({
-        currentStep,
-        advisorCode,
-        form,
-        currentAddressParts,
-        permanentAddressParts,
-        instituteAddressParts,
-        collegeAddressParts,
-        referenceSuccessSources,
-        sameAsCurrentAddress,
-        documents: serializeDraftDocuments(documents)
+        id: storageKey, sessionId, baseUpdatedAt: candidate.updatedAt,
+        currentStep, advisorCode, form, currentAddressParts, permanentAddressParts, instituteAddressParts,
+        collegeAddressParts, referenceSuccessSources, sameAsCurrentAddress, documents: serializeDraftDocuments(documents)
+      }).catch(() => {
+        if (draftWarning.current) return
+        draftWarning.current = true
+        toast.error('This browser could not save your draft. Submit before closing this tab.')
       })
     }, 300)
-
     return () => window.clearTimeout(timeoutId)
-  }, [
-    advisorCode,
-    candidateEntryMode,
-    collegeAddressParts,
-    currentAddressParts,
-    currentStep,
-    documents,
-    done,
-    draftLoaded,
-    form,
-    instituteAddressParts,
-    permanentAddressParts,
-    referenceSuccessSources,
-    sameAsCurrentAddress
-  ])
+  }, [storageKey, sessionId, candidate.updatedAt, advisorCode, collegeAddressParts, currentAddressParts,
+    currentStep, documents, done, draftLoaded, form, instituteAddressParts, permanentAddressParts,
+    referenceSuccessSources, sameAsCurrentAddress, submitting])
+
+  useEffect(() => {
+    if (!draftLoaded) return
+    if (!done && currentStep > 0 && window.matchMedia('(max-width: 1023px)').matches) {
+      stepPanel.current?.scrollIntoView({ block: 'start' })
+    } else {
+      window.scrollTo(0, 0)
+    }
+  }, [currentStep, done, draftLoaded])
 
   const update = (field, value) => {
     if (submitError) setSubmitError('')
@@ -1343,42 +1097,13 @@ export default function ApplyPage() {
     return next
   }
 
-  const validateDocumentFile = (file, documentType) => {
-    const allowedTypes = new Set(documentType.allowedTypes || Array.from(allowedDocumentImageTypes))
-    if (!allowedTypes.has(file.type)) {
-      return {
-        valid: false,
-        issue: {
-          name: file.name || 'Selected file',
-          size: file.size || 0,
-          message: `${file.name || 'Selected file'} ${documentType.typeMessage || 'must be a JPG, PNG, or PDF file'}.`
-        }
-      }
-    }
-
-    const maxSize = documentType.maxSize || MAX_DOCUMENT_IMAGE_SIZE
-    const maxSizeMB = Math.round(maxSize / (1024 * 1024))
-    if (file.size <= 0 || file.size > maxSize) {
-      return {
-        valid: false,
-        issue: {
-          name: file.name || 'Selected file',
-          size: file.size || 0,
-          message: `${file.name || 'Selected file'} is ${formatFileSize(file.size)}. Upload files must be ${maxSizeMB}MB or less.`
-        }
-      }
-    }
-
-    return { valid: true }
-  }
-
   const validatePersonalStep = () => {
     if (!form.candidateName.trim() || !form.mobileNumber.trim()) {
       toast.error('Candidate name and mobile number are required')
       return false
     }
 
-    if (form.mobileNumber.trim().length !== 10) {
+    if (!/^\d{10}$/.test(form.mobileNumber.trim())) {
       toast.error('Mobile number must be 10 digits')
       return false
     }
@@ -1425,8 +1150,8 @@ export default function ApplyPage() {
     return true
   }
 
-  const validateCurrentStep = () => {
-    if (currentStep === 0) {
+  const validateStep = (step) => {
+    if (step === 0) {
       return (
         validatePersonalStep() &&
         validatePhoneField('fatherMobileNumber', 'Father mobile number') &&
@@ -1434,42 +1159,45 @@ export default function ApplyPage() {
         validateSiblingPhones()
       )
     }
-    if (currentStep === 1) {
+    if (step === 1) {
+      const invalidCollege = form.collegeReferences.findIndex(item =>
+        item.mobileNumber && !/^\d{10}$/.test(String(item.mobileNumber).trim()))
+      if (invalidCollege >= 0) {
+        toast.error('College reference ' + (invalidCollege + 1) + ' mobile number must be 10 digits')
+        return false
+      }
       return (
         validatePhoneField('professorContactNumber', 'Institute mobile number') &&
         validatePhoneField('collegeMobileNumber', 'College mobile number') &&
         validatePhoneField('postGraduateMobileNumber', 'Post graduate mobile number')
       )
     }
-    if (currentStep === 3) {
+    if (step === 3) {
       return validatePhoneField('referenceContactNumber', 'Reference mobile number')
     }
     return true
   }
 
-  const validateBeforeSubmit = () => {
-    if (!validatePersonalStep()) return false
-    if (!validatePhoneField('professorContactNumber', 'Institute mobile number')) return false
-    if (!validatePhoneField('collegeMobileNumber', 'College mobile number')) return false
-    if (!validatePhoneField('postGraduateMobileNumber', 'Post graduate mobile number')) return false
-    if (!validatePhoneField('referenceContactNumber', 'Reference mobile number')) return false
-    if (!validatePhoneField('fatherMobileNumber', 'Father mobile number')) return false
-    if (!validatePhoneField('motherMobileNumber', 'Mother mobile number')) return false
-    if (!validateSiblingPhones()) return false
-    if (!candidateSession?.candidateToken) {
-      if (candidatePassword.length < 6) {
-        toast.error('Create a password with at least 6 characters')
-        return false
-      }
-      if (candidatePassword !== candidatePasswordConfirm) {
-        toast.error('Password and confirm password do not match')
+  const validateThrough = (end) => {
+    for (let step = 0; step <= end; step++) {
+      if (!validateStep(step)) {
+        setCurrentStep(step)
         return false
       }
     }
+    return true
+  }
+
+  const validateBeforeSubmit = () => {
+    if (!validateThrough(currentStep)) return false
     if (selectedDocumentIssueCount) {
-      const message = 'Some selected documents have upload issues. Please remove or replace the highlighted files before submitting.'
+      const message = 'Some files were not added. Choose valid files or dismiss the warnings to continue.'
       setSubmitError(message)
-      setCurrentStep(formSteps.length - 1)
+      const issue = stepPanel.current?.querySelector('[data-document] [role=alert]')
+      if (issue) {
+        issue.closest('details').open = true
+        issue.scrollIntoView({ block: 'center' })
+      }
       toast.error(message)
       return false
     }
@@ -1478,14 +1206,14 @@ export default function ApplyPage() {
   }
 
   const goToStep = (step) => {
-    if (step > currentStep && !validateCurrentStep()) return
+    if (submitting || (step > currentStep && !validateThrough(step - 1))) return
     setCurrentStep(step)
   }
 
   const goNext = (event) => {
     event?.preventDefault()
     event?.stopPropagation()
-    if (!validateCurrentStep()) return
+    if (submitting || !validateStep(currentStep)) return
     setCurrentStep((step) => Math.min(step + 1, formSteps.length - 1))
   }
 
@@ -1493,46 +1221,23 @@ export default function ApplyPage() {
     setCurrentStep((step) => Math.max(step - 1, 0))
   }
 
-  const addDocumentFiles = (documentType, fileList) => {
-    const files = Array.from(fileList || [])
-    if (!files.length) return
-
-    if (submitError) setSubmitError('')
-    const currentFiles = documents[documentType.key] || []
-    const checkedFiles = files.map((item) => ({ file: item, result: validateDocumentFile(item, documentType) }))
-    const validFiles = checkedFiles.filter(({ result }) => result.valid).map(({ file }) => file)
-    const issues = checkedFiles.filter(({ result }) => !result.valid).map(({ result }) => result.issue)
-
-    setDocumentIssues((currentIssues) => {
-      const nextIssues = {
-        ...currentIssues,
-        [documentType.key]: issues
-      }
-      if (!issues.length) delete nextIssues[documentType.key]
-      return nextIssues
+  const dismissIssues = key => {
+    setDocumentIssues(current => {
+      const next = { ...current }
+      delete next[key]
+      return next
     })
+    setSubmitError('')
+  }
 
-    if (issues.length) {
-      const firstIssue = issues[0]
-      const extraCount = issues.length > 1 ? ` and ${issues.length - 1} more file${issues.length === 2 ? '' : 's'}` : ''
-      toast.error(`${documentType.label}: ${firstIssue.message}${extraCount}`)
-    }
-
-    if (!validFiles.length) return
-
-    if (currentFiles.length + validFiles.length > MAX_DOCUMENT_FILES_PER_TYPE) {
-      const message = `Upload up to ${MAX_DOCUMENT_FILES_PER_TYPE} files for ${documentType.label}. Remove an old file before adding more.`
-      setDocumentIssues((currentIssues) => ({
-        ...currentIssues,
-        [documentType.key]: [{ name: documentType.label, size: 0, message }]
-      }))
-      toast.error(message)
-      return
-    }
-
-    setDocuments((current) => ({
-      ...current,
-      [documentType.key]: [...(current[documentType.key] || []), ...validFiles]
+  const addDocumentFiles = (type, files) => {
+    if (!files.length || submitting) return
+    const { accepted, issues } = checkSelection(type, files, documents, candidateExistingDocuments)
+    setSubmitError('')
+    setDocumentIssues(current => ({ ...current, [type.key]: issues }))
+    if (!accepted.length) return
+    setDocuments(current => ({
+      ...current, [type.key]: [...(current[type.key] || []), ...accepted]
     }))
   }
 
@@ -1547,104 +1252,24 @@ export default function ApplyPage() {
       }
       return next
     })
-    setDocumentIssues((current) => {
-      if (!current[documentKey]) return current
-      const next = { ...current }
-      delete next[documentKey]
-      return next
-    })
-  }
-
-  const loginCandidate = async (event) => {
-    event.preventDefault()
-    const candidateCode = candidateLogin.candidateCode.trim().toUpperCase()
-    const password = candidateLogin.password
-
-    if (!candidateCode || !password) {
-      toast.error('Enter candidate ID and password')
-      return
-    }
-
-    setCandidateLoginLoading(true)
-    setSubmitError('')
-    try {
-      const { data } = await api.post('/public/candidate/login', { candidateCode, password })
-      const nextSession = {
-        candidateToken: data.candidateToken,
-        candidate: data.candidate
-      }
-      saveStoredCandidateSession(nextSession)
-      setCandidateSession(nextSession)
-      setCandidateEntryMode('update')
-      setCandidateExistingDocuments(data.candidate?.documents || [])
-      
-      // Defensively reset form state before applying new candidate data
-      setForm(initialForm)
-      setCurrentStep(0)
-      setCurrentAddressParts(createEmptyAddressParts())
-      setPermanentAddressParts(createEmptyAddressParts())
-      setInstituteAddressParts(createEmptyAddressParts())
-      setCollegeAddressParts(createEmptyAddressParts())
-      setReferenceSuccessSources([])
-      setSameAsCurrentAddress(false)
-
-      const publicState = data.candidate?.publicApplyState || {}
-      applySavedPublicState(publicState, data.candidate)
-      clearStoredSubmission()
-      clearStoredApplyDraft()
-      setDone(null)
-      setCandidateLogin({ candidateCode: '', password: '' })
-      setCandidateLoginOpen(false)
-      toast.success(`Logged in as ${data.candidate?.candidateCode || candidateCode}`)
-    } catch (error) {
-      toast.error(error.response?.data?.message || 'Could not log in')
-    } finally {
-      setCandidateLoginLoading(false)
-    }
+    dismissIssues(documentKey)
   }
 
   const logoutCandidate = () => {
-    clearStoredCandidateSession()
-    clearStoredApplyDraft()
-    setCandidateSession(null)
-    setCandidateEntryMode('')
-    setCandidateExistingDocuments([])
-    setCandidateLogin({ candidateCode: '', password: '' })
-    setDocuments({})
-    setDocumentIssues({})
-    // Reset ALL form state so next candidate never sees previous candidate's data
-    setForm(initialForm)
-    setCurrentStep(0)
-    setCurrentAddressParts(createEmptyAddressParts())
-    setPermanentAddressParts(createEmptyAddressParts())
-    setInstituteAddressParts(createEmptyAddressParts())
-    setCollegeAddressParts(createEmptyAddressParts())
-    setReferenceSuccessSources([])
-    setSameAsCurrentAddress(false)
-    setCandidatePassword('')
-    setCandidatePasswordConfirm('')
-    setSubmitError('')
-    toast.success('Candidate login cleared')
-  }
-
-  const startCandidateSignup = () => {
-    clearStoredSubmission()
-    setDone(null)
-    setCandidateEntryMode('signup')
-    setCandidateLoginOpen(false)
-    setSubmitError('')
-    setCurrentStep(0)
+    if (submitRequestedRef.current) return
+    clearStoredApplyDraft(storageKey)
+    dispatch(logoutCandidateRedux())
   }
 
   const submit = () => {
-    if (!validateBeforeSubmit()) {
-      return
-    }
-
+    if (submitting || !isLastStep || !validateBeforeSubmit()) return
     setShowSubmitConfirm(true)
   }
 
   const executeSubmit = async () => {
+    if (submitRequestedRef.current || !isLastStep) return
+    submitRequestedRef.current = true
+    setUploadProgress(null)
     setShowSubmitConfirm(false)
     setSubmitting(true)
     setSubmitError('')
@@ -1857,11 +1482,6 @@ export default function ApplyPage() {
       payload.append('placementReference', JSON.stringify(placementReference))
       payload.append('applicationDetails', JSON.stringify(applicationDetails))
       payload.append('publicApplyState', JSON.stringify(currentPublicApplyState()))
-      if (!candidateSession?.candidateToken) {
-        payload.append('candidatePassword', candidatePassword)
-        payload.append('candidatePasswordConfirm', candidatePasswordConfirm)
-      }
-
       if (advisorCode.trim()) {
         payload.append('advisorCode', advisorCode.trim().toLowerCase())
       }
@@ -1872,124 +1492,75 @@ export default function ApplyPage() {
         })
       })
 
-      const requestConfig = candidateSession?.candidateToken
-        ? { headers: { Authorization: `Bearer ${candidateSession.candidateToken}` } }
-        : undefined
-      const { data } = candidateSession?.candidateToken
-        ? await api.put('/public/candidate/apply', payload, requestConfig)
-        : await api.post('/public/apply', payload)
-      if (data.candidateToken || data.candidate) {
-        const nextSession = {
-          candidateToken: data.candidateToken || candidateSession?.candidateToken,
-          candidate: data.candidate || {
-            candidateCode: data.candidateCode || '',
-            fullName: form.candidateName.trim(),
-            publicApplyState: currentPublicApplyState()
-          }
+      const { data } = await api.put('/public/candidate/apply', payload, {
+        headers: { Authorization: 'Bearer ' + candidateToken },
+        onUploadProgress: ({ loaded, total }) => {
+          if (total) setUploadProgress(Math.min(100, Math.round(100 * loaded / total)))
         }
-        saveStoredCandidateSession(nextSession)
-        setCandidateSession(nextSession)
-        setCandidateExistingDocuments(nextSession.candidate?.documents || candidateExistingDocuments)
-      }
-      const submission = {
-        name: form.candidateName.trim(),
-        mode: data.mode || (advisorCode.trim() ? 'advisor' : 'walkin'),
-        candidateCode: data.candidateCode || '',
-        updated: Boolean(candidateSession?.candidateToken),
-        submittedAt: new Date().toISOString()
-      }
-      clearStoredApplyDraft()
-      saveStoredSubmission(submission)
+      })
+      dispatch(candidateUpdated(data.candidate))
+      await clearStoredApplyDraft(storageKey)
       setDocuments({})
       setDocumentIssues({})
-      setCandidatePassword('')
-      setCandidatePasswordConfirm('')
-      setDone(submission)
+      setDone({ addedFiles: selectedDocumentCount })
     } catch (error) {
       const message = getSubmitErrorMessage(error)
+      if ([400, 409].includes(error.response?.status) && /mobile number|email|aadhaar|pan number/i.test(message)) {
+        setCurrentStep(0)
+      } else {
+        stepPanel.current?.scrollIntoView({ block: 'start' })
+      }
       setSubmitError(message)
       toast.error(message)
     } finally {
+      submitRequestedRef.current = false
       setSubmitting(false)
     }
   }
 
+  if (!draftLoaded) return <PublicShell><p role="status">Loading your application…</p></PublicShell>
+
+  const profile = <CandidateProfile code={candidate.candidateCode} onLogout={logoutCandidate} disabled={submitting} />
+
   if (done) {
     return (
-      <PublicShell>
-        <section className="mx-auto max-w-lg rounded-lg bg-white px-5 py-8 text-center shadow-sm ring-1 ring-slate-200 sm:px-8">
+      <PublicShell profile={profile}>
+        <section className="relative mx-auto max-w-lg rounded-lg bg-white px-5 py-8 text-center shadow-sm ring-1 ring-slate-200 sm:px-8">
           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-50 text-emerald-600 ring-1 ring-emerald-100">
             <CheckCircle2 className="h-7 w-7" />
           </div>
           <h1 className="mt-5 text-2xl font-bold text-slate-950">Application Submitted</h1>
           <p className="mt-3 text-sm leading-6 text-slate-600">
-            Thank you {done.name}. {done.updated ? 'Your application update was saved.' : done.mode === 'advisor' ? 'Your application was sent to the advisor flow.' : 'Your application was sent directly to candidate management.'}
+            Thank you. Your application was saved.
           </p>
-          {done.candidateCode ? <p className="mt-2 text-sm font-semibold text-sky-700">Your Candidate ID: {done.candidateCode}</p> : null}
-          <p className="mt-2 text-xs font-semibold text-slate-500">Use this Candidate ID and your password to update the form later.</p>
-          {candidateSession?.candidateToken ? (
-            <button
-              type="button"
-              onClick={() => {
-                clearStoredSubmission()
-                setDone(null)
-                applySavedPublicState(candidateSession.candidate?.publicApplyState || currentPublicApplyState())
-                setCurrentStep(0)
-              }}
-              className="mt-5 inline-flex min-h-10 items-center justify-center rounded-md bg-sky-600 px-4 text-sm font-semibold text-white hover:bg-sky-700"
-            >
+          {done.addedFiles > 0 && (
+            <p className="mt-2 font-bold text-emerald-800">{done.addedFiles} {done.addedFiles === 1 ? 'file' : 'files'} uploaded successfully.</p>
+          )}
+          <div className="mt-5 flex flex-wrap justify-center gap-3">
+            <button type="button" onClick={() => { setDone(null); setCurrentStep(0) }}
+              className="min-h-10 rounded-md bg-sky-600 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-700">
               Update submitted application
             </button>
-          ) : null}
+          </div>
         </section>
       </PublicShell>
     )
   }
 
   return (
-    <PublicShell>
+    <PublicShell profile={profile}>
       <div className="mx-auto max-w-5xl space-y-3">
-        {/* Minimal User Bar */}
-        <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-white px-4 py-3 shadow-sm">
-          <div className="flex items-center gap-2">
-            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-sky-100 text-sky-700">
-              <UserRound className="h-4 w-4" />
-            </div>
-            <div>
-              <p className="text-sm font-bold text-slate-900">
-                Welcome, {(candidateSession?.candidate?.fullName || 'Candidate').split(' ')[0]}
-              </p>
-              <p className="text-xs font-semibold text-slate-500">
-                ID: {candidateSession?.candidate?.candidateCode || 'Pending'}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              logoutCandidate()
-              dispatch(logoutCandidateRedux())
-            }}
-            className="group inline-flex h-8 w-8 items-center justify-center rounded-xl border border-red-200 bg-red-50 text-red-600 shadow-sm transition-all duration-200 hover:border-red-400 hover:bg-red-600 hover:text-white hover:shadow-md active:scale-95"
-            title="Log out"
-          >
-            <LogOut className="h-4 w-4" />
-          </button>
-        </div>
-
-      <form onSubmit={(e) => { e.preventDefault(); submit(); }} className="grid gap-3 lg:grid-cols-[240px_minmax(0,1fr)]">
+      <form onSubmit={(e) => { e.preventDefault(); if (isLastStep) submit() }} className="grid gap-3 lg:grid-cols-[240px_minmax(0,1fr)]">
         <WizardSidebar
           currentStep={currentStep}
           progress={progress}
           completedRequired={completedRequired}
           advisorCode={advisorCode}
-          selectedDocumentCount={selectedDocumentCount}
+          resumeStatus={documents.updatedResume?.length ? 'Ready' : candidateExistingDocuments.some(doc => doc.documentType === 'updatedResume') ? 'Uploaded' : 'Optional'}
           onStep={goToStep}
         />
 
-        <div className="min-w-0 space-y-3">
-          <MobileProgress currentStep={currentStep} progress={progress} />
-
+        <div ref={stepPanel} className="min-w-0 scroll-mt-3 space-y-3">
           {submitError ? (
             <div className="flex items-start gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-rose-800">
               <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
@@ -1997,16 +1568,21 @@ export default function ApplyPage() {
             </div>
           ) : null}
 
-          <section className="overflow-hidden rounded-lg bg-white shadow-sm ring-1 ring-slate-200">
-            <header className="border-b border-slate-200 px-4 py-3 sm:px-5">
+          <section className="rounded-lg bg-white shadow-sm ring-1 ring-slate-200">
+            <header className="border-b border-slate-200 px-3 py-3 sm:px-5">
               <div className="flex min-w-0 items-center gap-3">
                 <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-sky-50 text-sky-700 ring-1 ring-sky-100">
                   <CurrentStepIcon className="h-4 w-4" />
                 </span>
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1" aria-live="polite">
                   <p className="text-xs font-bold uppercase text-sky-700">Step {currentStep + 1} of {formSteps.length}</p>
-                  <h2 className="mt-0.5 text-lg font-bold leading-6 text-slate-950">{currentStepConfig.title}</h2>
+                  <h2 className="mt-0.5 text-base font-bold leading-5 text-slate-950 sm:text-lg">{currentStepConfig.title}</h2>
                 </div>
+                <span className="text-xs font-bold text-slate-500 lg:hidden">{progress}%</span>
+              </div>
+              <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-100 lg:hidden"
+                role="progressbar" aria-label="Form progress" aria-valuenow={progress}>
+                <div className="h-full rounded-full bg-sky-600 transition-all" style={{ width: progress + '%' }} />
               </div>
             </header>
 
@@ -2089,118 +1665,14 @@ export default function ApplyPage() {
                 />
               ) : null}
 
-              {currentStep === 4 ? (
-                <div className="space-y-6">
-                  {!candidateSession?.candidateToken ? (
-                    <CandidatePasswordPanel
-                      password={candidatePassword}
-                      confirmPassword={candidatePasswordConfirm}
-                      onPassword={setCandidatePassword}
-                      onConfirmPassword={setCandidatePasswordConfirm}
-                    />
-                  ) : null}
-
-                  <div>
-                    <div className="mb-6 rounded-2xl border border-slate-200/60 bg-white p-5 shadow-[0_2px_12px_-4px_rgba(0,0,0,0.08)]">
-                      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                        <div className="flex items-center gap-4">
-                          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-sky-50 to-blue-50 text-sky-600 shadow-sm ring-1 ring-sky-100/50">
-                            <FileImage className="h-6 w-6" />
-                          </div>
-                          <div>
-                            <h3 className="text-lg font-bold text-slate-900">Upload Documents</h3>
-                            <p className="mt-0.5 text-xs font-medium text-slate-500">Provide required certificates and files</p>
-                          </div>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
-                          <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1.5 text-slate-700 transition-colors hover:bg-slate-200">
-                            <span className="flex h-2 w-2 rounded-full bg-sky-500"></span>
-                            {selectedDocumentCount} selected
-                          </span>
-                          {selectedDocumentIssueCount ? (
-                            <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-50 px-3 py-1.5 text-rose-700 ring-1 ring-inset ring-rose-200/50">
-                              <span className="flex h-2 w-2 animate-pulse rounded-full bg-rose-500"></span>
-                              {selectedDocumentIssueCount} issue{selectedDocumentIssueCount === 1 ? '' : 's'}
-                            </span>
-                          ) : null}
-                        </div>
-                      </div>
-                    </div>
-                    {candidateExistingDocuments.length ? (
-                      <div className="mb-3 rounded-lg border border-slate-200 bg-white px-3 py-3">
-                        <p className="text-sm font-bold text-slate-900">Already Uploaded</p>
-                        <div className="mt-2 grid gap-2 sm:grid-cols-2">
-                          {candidateExistingDocuments.map((doc, index) => {
-                            const isImage = doc.mimeType
-                              ? doc.mimeType.startsWith('image/')
-                              : /\.(jpe?g|png|gif|webp|bmp|svg)$/i.test(doc.fileName || '')
-                            const handleDocClick = () => {
-                              if (!doc.fileUrl) return
-                              if (isImage) {
-                                setPreviewDoc(doc)
-                              } else {
-                                window.open(doc.fileUrl, '_blank', 'noopener,noreferrer')
-                              }
-                            }
-                            return (
-                              <div
-                                key={`${doc._id || doc.fileName}-${index}`}
-                                onClick={doc.fileUrl ? handleDocClick : undefined}
-                                className={`min-w-0 rounded-md bg-slate-50 px-2.5 py-2 ring-1 ring-slate-100 ${
-                                  doc.fileUrl ? 'cursor-pointer hover:bg-slate-100 hover:ring-sky-300 transition-colors' : ''
-                                }`}
-                                title={doc.fileUrl ? (isImage ? 'Click to preview' : 'Click to open') : undefined}
-                              >
-                                <p className="truncate text-xs font-bold text-slate-800">{doc.documentLabel || doc.documentType || 'Document'}</p>
-                                <p className="truncate text-[11px] font-semibold text-slate-500">{doc.fileName || 'Uploaded file'}</p>
-                                {doc.fileUrl && (
-                                  <p className="mt-0.5 text-[10px] font-semibold text-sky-600">
-                                    {isImage ? '🖼 Click to preview' : '📄 Click to open'}
-                                  </p>
-                                )}
-                              </div>
-                            )
-                          })}
-                        </div>
-                      </div>
-                    ) : null}
-                    <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-                      {resumeCandidateDocumentType ? (
-                        <DocumentUpload
-                          key={resumeCandidateDocumentType.key}
-                          documentType={resumeCandidateDocumentType}
-                          files={documents[resumeCandidateDocumentType.key] || []}
-                          issues={documentIssues[resumeCandidateDocumentType.key] || []}
-                          onFiles={(files) => addDocumentFiles(resumeCandidateDocumentType, files)}
-                          onRemove={(index) => removeDocumentFile(resumeCandidateDocumentType.key, index)}
-                        />
-                      ) : null}
-                      <EducationCertificateUploadGroup
-                        documents={documents}
-                        documentIssues={documentIssues}
-                        addDocumentFiles={addDocumentFiles}
-                        removeDocumentFile={removeDocumentFile}
-                      />
-                      <ComputerCourseUploadGroup
-                        documents={documents}
-                        documentIssues={documentIssues}
-                        addDocumentFiles={addDocumentFiles}
-                        removeDocumentFile={removeDocumentFile}
-                      />
-                      {otherCandidateDocumentTypes.map((documentType) => (
-                        <DocumentUpload
-                          key={documentType.key}
-                          documentType={documentType}
-                          files={documents[documentType.key] || []}
-                          issues={documentIssues[documentType.key] || []}
-                          onFiles={(files) => addDocumentFiles(documentType, files)}
-                          onRemove={(index) => removeDocumentFile(documentType.key, index)}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              ) : null}
+              {isLastStep && (
+                <fieldset disabled={submitting} className="min-w-0">
+                  <ApplicationDocuments
+                    uploaded={candidateExistingDocuments} documents={documents} issues={documentIssues}
+                    onAdd={addDocumentFiles} onRemove={removeDocumentFile} onPreview={setPreviewDoc} onDismiss={dismissIssues}
+                  />
+                </fieldset>
+              )}
             </div>
           </section>
 
@@ -2224,7 +1696,7 @@ export default function ApplyPage() {
                   className="inline-flex min-h-10 items-center justify-center gap-2 rounded-md bg-sky-600 px-4 text-sm font-semibold text-white shadow-sm hover:bg-sky-700 disabled:opacity-70 sm:min-w-52"
                 >
                   {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
-                  {submitting ? 'Saving...' : 'Submit'}
+                  {submitting ? (uploadProgress !== null && uploadProgress < 100 ? 'Uploading ' + uploadProgress + '%' : 'Saving…') : 'Submit'}
                 </button>
               ) : (
                 <button
@@ -2244,42 +1716,13 @@ export default function ApplyPage() {
       </form>
       </div>
 
-      {/* ── Image Preview Lightbox ── */}
       {previewDoc && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
-          onClick={() => setPreviewDoc(null)}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Image preview"
-        >
-          <button
-            type="button"
-            onClick={() => setPreviewDoc(null)}
-            className="absolute right-4 top-4 flex h-9 w-9 items-center justify-center rounded-full bg-white/20 text-white backdrop-blur-sm hover:bg-white/40 transition-colors"
-            aria-label="Close preview"
-          >
-            <X size={20} />
-          </button>
-          <div
-            className="relative max-h-[90vh] max-w-[90vw]"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <img
-              src={previewDoc.fileUrl}
-              alt={previewDoc.documentLabel || previewDoc.fileName || 'Document preview'}
-              className="max-h-[85vh] max-w-[88vw] rounded-lg object-contain shadow-2xl"
-              onError={(e) => {
-                e.target.style.display = 'none'
-              }}
-            />
-            {(previewDoc.documentLabel || previewDoc.fileName) && (
-              <p className="mt-2 text-center text-sm font-semibold text-white/80">
-                {previewDoc.documentLabel || previewDoc.fileName}
-              </p>
-            )}
-          </div>
-        </div>
+        <DocumentViewer
+          doc={previewDoc}
+          src={`/api/public/candidate/documents/${previewDoc._id}/view`}
+          token={candidateToken}
+          onClose={() => setPreviewDoc(null)}
+        />
       )}
 
       {/* ── Custom Submit Confirmation Modal ── */}
@@ -2299,7 +1742,7 @@ export default function ApplyPage() {
               Confirm Submission
             </div>
             <p className="mt-2 text-sm font-semibold text-slate-600">
-              Are you sure you want to submit this application?
+              {selectedDocumentCount ? 'Your application and ' + selectedDocumentCount + (selectedDocumentCount === 1 ? ' new file' : ' new files') + ' will be sent together.' : 'Submit your application without adding new files?'} Existing uploads will be kept.
             </p>
             <div className="mt-6 flex items-center justify-end gap-3">
               <button
@@ -2330,31 +1773,32 @@ export default function ApplyPage() {
 
 const inputClassName = 'mt-1.5 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-[13px] leading-5 text-slate-950 outline-none transition placeholder:text-slate-400 focus:border-sky-500 focus:ring-2 focus:ring-cyan-100'
 
-function PublicShell({ children }) {
+function PublicShell({ children, profile }) {
   return (
     <main className="min-h-screen bg-slate-50 px-3 py-4 text-slate-950 sm:px-5 lg:px-8">
       <div className="mx-auto max-w-5xl">
-        <header className="mb-4 overflow-hidden rounded-2xl border border-slate-200/60 bg-white shadow-md shadow-slate-200/40 sm:mb-6">
-          <div className="h-1.5 w-full bg-gradient-to-r from-sky-400 via-blue-500 to-indigo-600"></div>
+        <header className="mb-4 rounded-2xl border border-slate-200/60 bg-white shadow-md shadow-slate-200/40 sm:mb-6">
+          <div className="h-1.5 mx-1 rounded-t-full bg-gradient-to-r from-sky-400 via-blue-500 to-indigo-600"></div>
           
           <div className="p-3 sm:px-5 sm:py-4">
-            <div className="flex flex-row items-center gap-3 sm:gap-5">
+            <div className="flex flex-row items-center gap-2 sm:gap-5">
               <div className="shrink-0">
                 <div className="rounded-xl border border-slate-100 bg-white p-1.5 shadow-sm ring-1 ring-slate-900/5 transition-transform hover:scale-[1.02]">
-                  <img src="/success-logo.jpg" alt="SUCCESS HR Solution" className="h-10 w-auto object-contain sm:h-14 lg:h-16" />
+                  <img src="/success-logo.jpg" alt="SUCCESS HR Solution" className="h-8 w-auto object-contain min-[380px]:h-10 sm:h-14 lg:h-16" />
                 </div>
               </div>
               <div className="min-w-0 flex-1 text-left">
                 <h1 className="bg-gradient-to-br from-sky-950 to-indigo-900 bg-clip-text text-[15px] font-black tracking-tight text-transparent sm:text-xl lg:text-2xl">SUCCESS HR SOLUTION&apos;S</h1>
                 <p className="mt-0.5 text-[11px] font-extrabold tracking-wide text-slate-600 sm:text-sm">Your Success is Our Mission...!</p>
-                <div className="mt-1 inline-flex items-center rounded-full bg-sky-50 px-2.5 py-0.5 text-[10px] font-bold text-sky-700 ring-1 ring-inset ring-sky-600/20 sm:mt-1.5 sm:py-1 sm:text-xs">
+                <div className="mt-1 inline-flex max-w-full items-center break-all rounded-full bg-sky-50 px-1.5 py-0.5 text-[9px] min-[380px]:text-[10px] sm:px-2.5 font-bold text-sky-700 ring-1 ring-inset ring-sky-600/20 sm:mt-1.5 sm:py-1 sm:text-xs">
                   www.successhrsolutions.com
                 </div>
               </div>
+              {profile && <div className="shrink-0 self-start">{profile}</div>}
             </div>
           </div>
 
-          <div className="border-t border-slate-100 bg-slate-50/80 px-3 py-2.5 text-[10px] leading-relaxed text-slate-600 sm:px-5 sm:py-3 sm:text-xs">
+          <div className="rounded-b-2xl border-t border-slate-100 bg-slate-50/80 px-3 py-2.5 text-[10px] leading-relaxed text-slate-600 sm:px-5 sm:py-3 sm:text-xs">
             <div className="grid gap-x-6 gap-y-1 font-medium sm:grid-cols-3">
               <p><span className="font-bold text-slate-900">Email:</span> info@successhrsolutions.com</p>
               <p><span className="font-bold text-slate-900">Mob:</span> 8600463218</p>
@@ -2375,118 +1819,7 @@ function PublicShell({ children }) {
   )
 }
 
-function CandidatePortalPanel({ session, loginOpen, setLoginOpen, login, setLogin, loading, onLogin, onLogout }) {
-  if (session?.candidateToken) {
-    return (
-      <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 text-sm font-bold text-emerald-900">
-              <KeyRound className="h-4 w-4 shrink-0" />
-              <span>Candidate login active</span>
-            </div>
-            <p className="mt-1 text-xs font-semibold text-emerald-700">
-              ID {session.candidate?.candidateCode || '-'} is ready for form updates.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onLogout}
-            className="inline-flex min-h-9 items-center justify-center rounded-md border border-emerald-300 bg-white px-3 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
-          >
-            Log out
-          </button>
-        </div>
-      </div>
-    )
-  }
-
-  return (
-    <div className="rounded-lg border border-slate-200 bg-white px-4 py-3 shadow-sm">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-            <LogIn className="h-4 w-4 shrink-0 text-sky-700" />
-            <span>Already submitted?</span>
-          </div>
-          <p className="mt-1 text-xs font-semibold text-slate-500">Log in with Candidate ID and password to update your form.</p>
-        </div>
-        <button
-          type="button"
-          onClick={() => setLoginOpen((current) => !current)}
-          className="inline-flex min-h-9 items-center justify-center rounded-md border border-sky-200 bg-sky-50 px-3 text-xs font-bold text-sky-700 hover:bg-sky-100"
-        >
-          Candidate Login
-        </button>
-      </div>
-
-      {loginOpen ? (
-        <form onSubmit={onLogin} className="mt-3 grid gap-3 border-t border-slate-100 pt-3 sm:grid-cols-[1fr_1fr_auto]">
-          <label className="block text-xs font-bold text-slate-700">
-            Candidate ID
-            <input
-              value={login.candidateCode}
-              onChange={(event) => setLogin((current) => ({ ...current, candidateCode: event.target.value.toUpperCase() }))}
-              placeholder="SC-1"
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold uppercase outline-none focus:border-sky-500 focus:ring-2 focus:ring-cyan-100"
-            />
-          </label>
-          <label className="block text-xs font-bold text-slate-700">
-            Password
-            <input
-              type="password"
-              value={login.password}
-              onChange={(event) => setLogin((current) => ({ ...current, password: event.target.value }))}
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-sky-500 focus:ring-2 focus:ring-cyan-100"
-            />
-          </label>
-          <button
-            type="submit"
-            disabled={loading}
-            className="inline-flex min-h-10 items-center justify-center gap-2 rounded-md bg-sky-600 px-4 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-70 sm:self-end"
-          >
-            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <LogIn className="h-4 w-4" />}
-            Login
-          </button>
-        </form>
-      ) : null}
-    </div>
-  )
-}
-
-function CandidatePasswordPanel({ password, confirmPassword, onPassword, onConfirmPassword }) {
-  return (
-    <div className="rounded-lg border border-slate-200 bg-white px-3 py-3">
-      <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-        <KeyRound className="h-4 w-4 text-sky-700" />
-        <span>Create Candidate Login</span>
-      </div>
-      <p className="mt-1 text-xs font-semibold text-slate-500">Your generated Candidate ID and this password will be used to update this form later.</p>
-      <div className="mt-3 grid gap-3 sm:grid-cols-2">
-        <label className="block text-xs font-bold text-slate-700">
-          Password
-          <input
-            type="password"
-            value={password}
-            onChange={(event) => onPassword(event.target.value)}
-            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-sky-500 focus:ring-2 focus:ring-cyan-100"
-          />
-        </label>
-        <label className="block text-xs font-bold text-slate-700">
-          Confirm Password
-          <input
-            type="password"
-            value={confirmPassword}
-            onChange={(event) => onConfirmPassword(event.target.value)}
-            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-sky-500 focus:ring-2 focus:ring-cyan-100"
-          />
-        </label>
-      </div>
-    </div>
-  )
-}
-
-function WizardSidebar({ currentStep, progress, completedRequired, advisorCode, selectedDocumentCount, onStep }) {
+function WizardSidebar({ currentStep, progress, completedRequired, advisorCode, resumeStatus, onStep }) {
   return (
     <aside className="hidden h-fit rounded-lg bg-white p-3 shadow-sm ring-1 ring-slate-200 lg:sticky lg:top-5 lg:block">
       <div className="mb-3">
@@ -2530,31 +1863,54 @@ function WizardSidebar({ currentStep, progress, completedRequired, advisorCode, 
       <div className="mt-4 space-y-2 border-t border-slate-200 pt-3 text-[13px] text-slate-600">
         <SummaryRow label="Required" value={`${completedRequired}/${requiredFields.length}`} />
         <SummaryRow label="Reference" value={advisorCode.trim() ? advisorCode.trim() : 'Walk-in'} />
-        <SummaryRow label="Resume" value={selectedDocumentCount ? 'Selected' : 'Optional'} />
+        <SummaryRow label="Resume" value={resumeStatus} />
       </div>
     </aside>
   )
 }
 
-function MobileProgress({ currentStep, progress }) {
-  const StepIcon = formSteps[currentStep].icon
+function CandidateProfile({ code, onLogout, disabled }) {
+  const [open, setOpen] = useState(false)
+  const panelId = useId()
+  const container = useRef(null)
+  const trigger = useRef(null)
+
+  useEffect(() => {
+    if (!open) return
+    const closeOutside = event => {
+      if (!container.current?.contains(event.target)) setOpen(false)
+    }
+    const closeOnEscape = event => {
+      if (event.key !== 'Escape') return
+      setOpen(false)
+      trigger.current?.focus()
+    }
+    document.addEventListener('pointerdown', closeOutside)
+    document.addEventListener('focusin', closeOutside)
+    document.addEventListener('keydown', closeOnEscape)
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside)
+      document.removeEventListener('focusin', closeOutside)
+      document.removeEventListener('keydown', closeOnEscape)
+    }
+  }, [open])
 
   return (
-    <div className="rounded-lg bg-white p-3 shadow-sm ring-1 ring-slate-200 lg:hidden">
-      <div className="flex min-w-0 items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-sky-50 text-sky-700 ring-1 ring-sky-100">
-            <StepIcon className="h-4 w-4" />
-          </span>
-          <div className="min-w-0">
-            <p className="text-xs font-bold uppercase text-sky-700">Step {currentStep + 1} of {formSteps.length}</p>
-            <p className="truncate text-sm font-bold text-slate-950">{formSteps[currentStep].title}</p>
-          </div>
+    <div ref={container} className="relative shrink-0 text-left">
+      <button ref={trigger} type="button" aria-label="Candidate profile" aria-expanded={open}
+        aria-controls={panelId} disabled={disabled} onClick={() => setOpen(value => !value)}
+        className="inline-flex h-11 w-11 items-center justify-center rounded-full border border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100 focus-visible:outline-2 focus-visible:outline-sky-700 aria-expanded:bg-sky-100">
+        <UserRound className="h-5 w-5" aria-hidden="true" />
+      </button>
+      <div id={panelId} hidden={!open}
+        className="absolute right-0 top-full z-30 mt-2 w-48 max-w-[75vw] rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
+        <p className="break-words px-3 py-2.5 text-sm text-slate-600">ID <strong className="ml-1 text-slate-950">{code || 'Pending'}</strong></p>
+        <div className="border-t border-slate-100 pt-1">
+          <button type="button" onClick={onLogout} disabled={disabled}
+            className="flex min-h-11 w-full items-center gap-2 rounded-lg px-3 text-sm font-semibold text-rose-700 hover:bg-rose-50">
+            <LogOut size={16} aria-hidden="true" /> Log out
+          </button>
         </div>
-        <span className="shrink-0 text-xs font-bold text-slate-500">{progress}%</span>
-      </div>
-      <div className="mt-3 h-2 overflow-hidden rounded-full bg-slate-100">
-        <div className="h-full rounded-full bg-sky-600 transition-all" style={{ width: `${progress}%` }} />
       </div>
     </div>
   )
@@ -3384,151 +2740,6 @@ function SelectField({ label, value, onChange, options }) {
         ))}
       </select>
     </label>
-  )
-}
-
-function EducationCertificateUploadGroup({ documents, documentIssues, addDocumentFiles, removeDocumentFile }) {
-  return (
-    <div className="rounded-2xl border border-sky-100 bg-sky-50/20 p-5 shadow-sm">
-      <div className="mb-5 border-b border-sky-100/50 pb-4">
-        <h3 className="text-base font-bold text-slate-900">Education Certificates</h3>
-        <p className="mt-1 text-sm font-medium text-slate-500">Upload level-wise certificates like 10th, 12th, Graduate, and Post Graduate.</p>
-      </div>
-      <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-        {educationCertificateDocumentTypes.map((documentType) => (
-          <DocumentUpload
-            key={documentType.key}
-            documentType={documentType}
-            label={educationCertificateLabel(documentType)}
-            files={documents[documentType.key] || []}
-            issues={documentIssues[documentType.key] || []}
-            onFiles={(files) => addDocumentFiles(documentType, files)}
-            onRemove={(index) => removeDocumentFile(documentType.key, index)}
-          />
-        ))}
-      </div>
-    </div>
-  )
-}
-
-function ComputerCourseUploadGroup({ documents, documentIssues, addDocumentFiles, removeDocumentFile }) {
-  return (
-    <div className="rounded-2xl border border-cyan-100 bg-cyan-50/20 p-5 shadow-sm">
-      <div className="mb-5 border-b border-cyan-100/50 pb-4">
-        <h3 className="text-base font-bold text-slate-900">Computer Courses Certificates</h3>
-        <p className="mt-1 text-sm font-medium text-slate-500">Upload course-wise certificates like MS-CIT, CCC, Advanced Excel, Tally, AutoCAD, Typing, and CATIA.</p>
-      </div>
-      <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-        {computerCourseDocumentTypes.map((documentType) => (
-          <DocumentUpload
-            key={documentType.key}
-            documentType={documentType}
-            files={documents[documentType.key] || []}
-            issues={documentIssues[documentType.key] || []}
-            onFiles={(files) => addDocumentFiles(documentType, files)}
-            onRemove={(index) => removeDocumentFile(documentType.key, index)}
-          />
-        ))}
-      </div>
-    </div>
-  )
-}
-
-function DocumentUpload({ documentType, label, files, issues = [], onFiles, onRemove }) {
-  const inputId = `document-${documentType.key}`
-  const inputRef = useRef(null)
-  const acceptedTypes = readableFileTypes(documentType)
-  const maxSizeText = `${Math.round((documentType.maxSize || MAX_DOCUMENT_IMAGE_SIZE) / (1024 * 1024))}MB`
-
-  return (
-    <div className={`min-w-0 flex flex-col rounded-xl border p-3 transition-colors ${
-      issues.length ? 'border-rose-300 bg-rose-50/50' : files.length ? 'border-emerald-200 bg-emerald-50/50' : 'border-slate-200 bg-white hover:border-sky-300'
-    }`}>
-      <div className="flex items-center justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <label htmlFor={inputId} className="block truncate text-[13px] font-bold text-slate-900">
-            {label || documentType.label}
-          </label>
-          <div className="mt-1 flex items-center gap-2">
-            {!files.length && !issues.length && (
-              <span className="inline-flex items-center rounded-md bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-700 ring-1 ring-inset ring-amber-600/20">
-                Not uploaded
-              </span>
-            )}
-            <p className="truncate text-[11px] font-medium text-slate-500">Max {maxSizeText}</p>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={() => inputRef.current?.click()}
-          className={`inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border transition-colors ${
-            issues.length ? 'border-rose-200 bg-white text-rose-600 hover:bg-rose-100'
-            : files.length ? 'border-emerald-200 bg-white text-emerald-600 hover:bg-emerald-100'
-            : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-sky-200 hover:bg-sky-50 hover:text-sky-600'
-          }`}
-          title="Upload File"
-        >
-          <UploadCloud className="h-4 w-4" />
-        </button>
-      </div>
-
-      <input
-        ref={inputRef}
-        id={inputId}
-        type="file"
-        multiple
-        accept={documentType.accept || 'image/jpeg,image/png,application/pdf,.jpg,.jpeg,.png,.pdf'}
-        className="sr-only"
-        onClick={(event) => event.stopPropagation()}
-        onChange={(event) => {
-          event.stopPropagation()
-          onFiles(event.target.files)
-          event.target.value = ''
-        }}
-      />
-
-      {files.length ? (
-        <div className="mt-3 space-y-2">
-          {files.map((file, index) => (
-            <div key={`${file.name}-${file.lastModified}-${index}`} className="flex items-center justify-between gap-3 rounded-lg border border-emerald-100 bg-emerald-50/80 px-3 py-2 shadow-sm">
-              <div className="flex min-w-0 flex-1 items-center gap-3">
-                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-white text-emerald-600 shadow-sm ring-1 ring-emerald-200">
-                  <CheckCircle2 className="h-4 w-4" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-xs font-bold text-slate-800">{file.name}</p>
-                  <p className="text-[11px] font-semibold text-emerald-700">{formatFileSize(file.size)}</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => onRemove(index)}
-                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-white hover:text-rose-600 hover:shadow-sm hover:ring-1 hover:ring-rose-200"
-                aria-label={`Remove ${documentType.label}`}
-              >
-                <Trash2 className="h-4 w-4" />
-              </button>
-            </div>
-          ))}
-        </div>
-      ) : null}
-
-      {issues.length ? (
-        <div className="space-y-2">
-          {issues.map((issue, index) => (
-            <div key={`${issue.name}-${index}`} className="rounded-lg border border-rose-200 bg-rose-50/80 p-3 shadow-sm">
-              <div className="flex items-start gap-2.5">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-500" />
-                <div className="min-w-0">
-                  <p className="text-xs font-bold text-rose-900 break-words">{issue.message}</p>
-                  {issue.size ? <p className="mt-1 text-[11px] font-semibold text-rose-700">Size: {formatFileSize(issue.size)}</p> : null}
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : null}
-    </div>
   )
 }
 

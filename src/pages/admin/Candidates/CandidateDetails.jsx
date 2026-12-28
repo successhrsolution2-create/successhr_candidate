@@ -1,7 +1,8 @@
+import DocumentViewer from '../../../components/DocumentViewer'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import toast from 'react-hot-toast'
-import { ExternalLink, FileImage, Pencil, Trash2, X } from 'lucide-react'
+import { Eye, FileImage, Pencil, Trash2 } from 'lucide-react'
 import api, { assetUrl } from '../../../api/axios'
 import { ConfirmDialog } from '../../../components/ActionDialogs'
 import Skeleton from '../../../components/Skeleton'
@@ -539,26 +540,7 @@ export default function CandidateDetails() {
         }}
       />
 
-      {previewDoc ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/80 p-4" onClick={() => setPreviewDoc(null)}>
-          <div className="relative w-full max-w-5xl overflow-hidden rounded-xl bg-white shadow-2xl" onClick={(event) => event.stopPropagation()}>
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-              <p className="truncate text-sm font-bold text-slate-900">{previewDoc.label}</p>
-              <button
-                type="button"
-                onClick={() => setPreviewDoc(null)}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100"
-                aria-label="Close preview"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="max-h-[80vh] overflow-auto bg-slate-100 p-3">
-              <img src={previewDoc.url} alt={previewDoc.label} className="mx-auto h-auto max-h-[75vh] w-auto rounded-lg object-contain" />
-            </div>
-          </div>
-        </div>
-      ) : null}
+      {previewDoc && <DocumentViewer doc={previewDoc} onClose={() => setPreviewDoc(null)} />}
     </div>
   )
 }
@@ -762,18 +744,12 @@ function CandidateApplicationInfo({ candidate }) {
 function DocumentCard({ doc, onPreview }) {
   const url = assetUrl(doc.fileUrl)
   const uploadedAt = formatUpdatedAt(doc.uploadedAt)
-  const canPreview = isImageDocument(doc)
 
   return (
     <button
       type="button"
-      onClick={() => {
-        if (canPreview) {
-          onPreview?.({ url, label: doc.documentLabel || doc.fileName || 'Uploaded document' })
-          return
-        }
-        window.open(url, '_blank', 'noopener,noreferrer')
-      }}
+      disabled={!url}
+      onClick={() => onPreview?.(doc)}
       className="group flex gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 hover:border-sky-200 hover:bg-sky-50"
     >
       <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-white ring-1 ring-slate-200">
@@ -786,7 +762,7 @@ function DocumentCard({ doc, onPreview }) {
       <div className="min-w-0 flex-1">
         <div className="flex items-start justify-between gap-2">
           <p className="truncate text-sm font-bold text-slate-900">{doc.documentLabel || 'Document'}</p>
-          <ExternalLink className="mt-0.5 h-4 w-4 shrink-0 text-slate-400 group-hover:text-sky-600" />
+          <Eye className="mt-0.5 h-4 w-4 shrink-0 text-slate-400 group-hover:text-sky-600" />
         </div>
         <p className="mt-1 truncate text-xs font-semibold text-slate-600">{doc.fileName || 'Uploaded image'}</p>
         {uploadedAt ? <p className="mt-1 text-xs text-slate-500">Uploaded {uploadedAt}</p> : null}

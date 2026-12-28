@@ -1,3 +1,4 @@
+import { CandidateSessionRetry } from '../components/CandidateProtectedRoute'
 import { useEffect, useRef, useState } from 'react'
 import { useDispatch, useSelector } from 'react-redux'
 import { useNavigate, useParams } from 'react-router-dom'
@@ -32,9 +33,8 @@ const PARTICLES = Array.from({ length: 18 }, (_, i) => ({
 /* ══════════════════════════════════════
    LOGIN PANEL
 ══════════════════════════════════════ */
-function LoginPanel({ urlCode }) {
+function LoginPanel() {
   const dispatch = useDispatch()
-  const navigate = useNavigate()
   const { loading, error } = useSelector((s) => s.candidateAuth)
 
   const [identifier, setIdentifier] = useState('')
@@ -43,7 +43,7 @@ function LoginPanel({ urlCode }) {
   const [touched, setTouched] = useState({ identifier: false, password: false })
 
   const inputRef = useRef(null)
-  useEffect(() => { setTimeout(() => inputRef.current?.focus(), 150) }, [])
+  useEffect(() => { inputRef.current?.focus() }, [])
 
   // Smart detection: 10-digit number = mobile, else = candidateCode
   const isMobile = /^\d{10}$/.test(identifier.trim())
@@ -61,12 +61,7 @@ function LoginPanel({ urlCode }) {
       ? { mobileNumber: identifier.trim(), password }
       : { candidateCode: identifier.trim().toUpperCase(), password }
 
-    const result = await dispatch(loginCandidatePortal(credentials))
-
-    if (loginCandidatePortal.fulfilled.match(result)) {
-      const dest = urlCode ? `/apply/${urlCode}` : '/apply'
-      navigate(dest, { replace: true })
-    }
+    await dispatch(loginCandidatePortal(credentials))
   }
 
   return (
@@ -149,7 +144,6 @@ function LoginPanel({ urlCode }) {
    REGISTER PANEL
 ══════════════════════════════════════ */
 function SignUpPanel({ urlCode, onSuccess, onGoToLogin }) {
-  const navigate = useNavigate()
 
   const [form, setForm] = useState({
     candidateName: '',
@@ -166,7 +160,7 @@ function SignUpPanel({ urlCode, onSuccess, onGoToLogin }) {
   const [success, setSuccess] = useState(null) // { candidateCode }
 
   const nameRef = useRef(null)
-  useEffect(() => { setTimeout(() => nameRef.current?.focus(), 150) }, [])
+  useEffect(() => { nameRef.current?.focus() }, [])
 
   const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }))
   const blur = (key) => () => setTouched((t) => ({ ...t, [key]: true }))
@@ -176,6 +170,8 @@ function SignUpPanel({ urlCode, onSuccess, onGoToLogin }) {
   if (!form.candidateName.trim()) errors.candidateName = 'Full name is required'
   if (!form.mobileNumber.trim() || !/^\d{10}$/.test(form.mobileNumber.trim()))
     errors.mobileNumber = 'Enter a valid 10-digit mobile number'
+  if (form.emailId.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.emailId.trim()))
+    errors.emailId = 'Enter a valid email address or leave it blank'
   if (!form.candidatePassword) errors.candidatePassword = 'Password is required'
   else if (form.candidatePassword.length < 6) errors.candidatePassword = 'Minimum 6 characters'
   if (!form.candidatePasswordConfirm) errors.candidatePasswordConfirm = 'Please confirm your password'
@@ -183,6 +179,7 @@ function SignUpPanel({ urlCode, onSuccess, onGoToLogin }) {
 
   const handleSubmit = async (e) => {
     e.preventDefault()
+    if (loading) return
     setTouched({ candidateName: true, mobileNumber: true, emailId: true, candidatePassword: true, candidatePasswordConfirm: true })
     setApiError('')
     if (Object.keys(errors).length) return
@@ -190,7 +187,7 @@ function SignUpPanel({ urlCode, onSuccess, onGoToLogin }) {
     setLoading(true)
     try {
       const endpoint = urlCode
-        ? `${API_ROOT}/api/public/apply/${urlCode}`
+        ? `${API_ROOT}/api/public/apply/${encodeURIComponent(urlCode)}`
         : `${API_ROOT}/api/public/apply`
 
       const body = new FormData()
@@ -202,23 +199,8 @@ function SignUpPanel({ urlCode, onSuccess, onGoToLogin }) {
 
       const { data } = await axios.post(endpoint, body, { withCredentials: true })
 
-      const candidateInfo = {
-        id: data.cmsCandidateId || data.studentId,
-        candidateCode: data.candidateCode,
-        fullName: form.candidateName.trim(),
-        mobileNumber: form.mobileNumber.trim(),
-        candidateToken: data.candidateToken // Auto-login token
-      }
-      localStorage.setItem('candidate_portal_user', JSON.stringify(candidateInfo))
-
       setSuccess({ candidateCode: data.candidateCode })
-      onSuccess(candidateInfo)
-
-      // Auto-redirect to form after showing success animation
-      setTimeout(() => {
-        const dest = urlCode ? `/apply/${urlCode}` : '/apply'
-        navigate(dest, { replace: true })
-      }, 2500)
+      onSuccess({ candidateToken: data.candidateToken })
     } catch (err) {
       setApiError(err.response?.data?.message || 'Registration failed. Please try again.')
     } finally {
@@ -297,10 +279,11 @@ function SignUpPanel({ urlCode, onSuccess, onGoToLogin }) {
           Email <span className="ca-optional">(optional)</span>
         </label>
         <div className="ca-input-wrap">
-          <input id="su-email" type="email" placeholder="your@email.com"
+          <input id="su-email" aria-invalid={Boolean(touched.emailId && errors.emailId)} type="email" placeholder="your@email.com"
             value={form.emailId} onChange={set('emailId')} onBlur={blur('emailId')}
             className="ca-input" autoComplete="email" />
         </div>
+        {touched.emailId && errors.emailId && <span className="ca-field-error" role="alert">{errors.emailId}</span>}
       </div>
 
       {/* Password */}
@@ -367,22 +350,22 @@ export default function CandidateLogin() {
   const navigate = useNavigate()
   const { code: urlCode } = useParams()
 
-  const { authenticated, checking } = useSelector((s) => s.candidateAuth)
+  const { authenticated, checking, unavailable } = useSelector((s) => s.candidateAuth)
   const [tab, setTab] = useState('login') // 'login' | 'signup'
 
   /* If already logged in, redirect to apply form */
   useEffect(() => {
     if (authenticated && !checking) {
-      const dest = urlCode ? `/apply/${urlCode}` : '/apply'
+      const dest = urlCode ? `/apply/${encodeURIComponent(urlCode)}` : '/apply'
       navigate(dest, { replace: true })
     }
   }, [authenticated, checking, navigate, urlCode])
 
-  /* Re-validate session on mount */
   useEffect(() => {
-    dispatch(fetchCandidateSession())
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+    if (checking) dispatch(fetchCandidateSession())
+  }, [checking, dispatch])
+
+  if (unavailable) return <CandidateSessionRetry />
 
   const handleSignupSuccess = (candidateInfo) => {
     dispatch(setFromSignup(candidateInfo))
@@ -469,7 +452,7 @@ export default function CandidateLogin() {
             aria-labelledby="tab-login"
             hidden={tab !== 'login'}
           >
-            {tab === 'login' && <LoginPanel urlCode={urlCode} />}
+            {tab === 'login' && <LoginPanel />}
           </div>
 
           <div
